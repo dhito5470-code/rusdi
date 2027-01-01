@@ -1,9 +1,17 @@
-
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/PauseLayer.hpp>
+#include <Geode/ui/GeodeUI.hpp>
+#include <Geode/ui/Notification.hpp>
 #include <algorithm>
 #include <string>
+#include <vector>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 
 using namespace geode::prelude;
 
@@ -14,62 +22,190 @@ struct Note {
 };
 
 #include "macro.hpp"
+#include "loader.hpp"
 
 // Layout
 constexpr float RIGHT_MARGIN = 20.f;
-constexpr float WIDTH = 30.f;
-constexpr float GAP = 4.f;
+constexpr float WIDTH = 40.f;
+constexpr float GAP = 6.f;
 
-constexpr float HIT_Y = 50.f;
-constexpr float TOP_Y = 250.f;
+constexpr float HIT_Y = 55.f;
+constexpr float TOP_Y = 260.f;
 
 constexpr double LOOKAHEAD = 1.5;
 
+// Notes at least this long (seconds) get a hold tail
+constexpr double HOLD_MIN = 0.2;
+
+// Timing windows (seconds either side of the note)
+constexpr double SICK = 0.045;
+constexpr double GOOD = 0.090;
+constexpr double BAD = 0.135;
+constexpr double SHIT = 0.180;
+
 class $modify(HighwayLayer, PlayLayer) {
     struct Fields {
-        CCDrawNode* draw = nullptr;
-        int open[2] = { -1, -1 };
+        CCNode* root = nullptr;
+        CCNode* rating = nullptr;
+        std::vector<Note> notes;
+        std::vector<char> state; // 0 waiting, 1 hit, 2 missed
+        std::string path;
+        bool loaded = false;
+        bool held[2] = { false, false };
+        int holding[2] = { -1, -1 }; // note hit by the current press
     };
 
-    bool init(GJGameLevel* level, bool dontCreateObjects) {
-        if (!PlayLayer::init(level, dontCreateObjects))
+    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, useReplay, dontCreateObjects))
             return false;
 
-        m_fields->draw = CCDrawNode::create();
-        m_uiLayer->addChild(m_fields->draw, 100);
+        m_fields->root = CCNode::create();
+        m_uiLayer->addChild(m_fields->root, 100);
 
         return true;
     }
 
+    bool notesActive() {
+        if (m_isTestMode)
+            return false;
+
+        auto wanted = geode::utils::string::toLower(
+            Mod::get()->getSettingValue<std::string>("level-name")
+        );
+
+        return wanted.empty() || wanted == geode::utils::string::toLower(
+            std::string(m_level->m_levelName)
+        );
+    }
+
+    // Skip everything already behind us (after a restart or macro change)
+    void resetNotes() {
+        auto f = m_fields.self();
+        double now = m_gameState.m_levelTime;
+
+        f->state.assign(f->notes.size(), 0);
+        for (size_t i = 0; i < f->notes.size(); i++) {
+            if (f->notes[i].start < now - SHIT)
+                f->state[i] = 2;
+        }
+        f->holding[0] = f->holding[1] = -1;
+    }
+
+    void reloadIfChanged() {
+        auto f = m_fields.self();
+        auto path = Mod::get()->getSettingValue<std::filesystem::path>("macro-file");
+        auto key = path.string();
+
+        if (f->loaded && key == f->path)
+            return;
+
+        f->loaded = true;
+        f->path = key;
+
+        if (key.empty()) {
+            f->notes.assign(std::begin(MACRO), std::end(MACRO));
+        }
+        else {
+            f->notes = loadMacro(path);
+            Notification::create(
+                f->notes.empty() ? "Could not read that macro" : "Macro loaded",
+                f->notes.empty() ? NotificationIcon::Error : NotificationIcon::Success
+            )->show();
+        }
+
+        resetNotes();
+    }
+
+    CCSprite* drawSprite(char const* file, float x, float y) {
+        auto spr = CCSprite::create(file);
+        if (!spr)
+            return nullptr;
+
+        spr->setScale(WIDTH / spr->getContentSize().width);
+        spr->setPosition({ x, y });
+        m_fields->root->addChild(spr);
+        return spr;
+    }
+
+    float laneX(int lane) {
+        float winWidth = CCDirector::sharedDirector()->getWinSize().width;
+        return winWidth - RIGHT_MARGIN - (2.f * WIDTH + GAP)
+            + lane * (WIDTH + GAP) + WIDTH / 2.f;
+    }
+
+    void showRating(char const* file) {
+        auto f = m_fields.self();
+
+        if (f->rating) {
+            f->rating->removeFromParent();
+            f->rating = nullptr;
+        }
+
+        auto spr = CCSprite::create(file);
+        if (!spr)
+            return;
+
+        float scale = 80.f / spr->getContentSize().width;
+        spr->setScale(scale * 1.3f);
+        spr->setPosition({ laneX(0) - 75.f, 140.f });
+        spr->runAction(CCScaleTo::create(0.1f, scale));
+        spr->runAction(CCSequence::create(
+            CCDelayTime::create(0.4f),
+            CCFadeOut::create(0.2f),
+            nullptr
+        ));
+
+        // separate node so the per-frame redraw doesn't wipe it
+        m_uiLayer->addChild(spr, 101);
+        f->rating = spr;
+    }
+
     void onInput(bool down, int lane) {
+        auto f = m_fields.self();
+
         if (lane < 0 || lane > 1)
             return;
 
-        m_fields->open[lane] = down ? 0 : -1;
+        f->held[lane] = down;
+        f->holding[lane] = -1;
+
+        if (!down || !notesActive())
+            return;
+
+        double now = m_gameState.m_levelTime;
+        int best = -1;
+        double bestDiff = SHIT;
+
+        for (size_t i = 0; i < f->notes.size(); i++) {
+            auto const& n = f->notes[i];
+            if (n.lane != lane || f->state[i] != 0)
+                continue;
+
+            double diff = std::abs(n.start - now);
+            if (diff <= bestDiff) {
+                best = static_cast<int>(i);
+                bestDiff = diff;
+            }
+        }
+
+        if (best < 0)
+            return;
+
+        f->state[best] = 1;
+        f->holding[lane] = best;
+
+        showRating(
+            bestDiff <= SICK ? "sick.png"_spr :
+            bestDiff <= GOOD ? "good.png"_spr :
+            bestDiff <= BAD ? "bad.png"_spr : "shit.png"_spr
+        );
     }
 
     void resetLevel() {
-        m_fields->open[0] = -1;
-        m_fields->open[1] = -1;
-
         PlayLayer::resetLevel();
-    }
 
-    void box(float x, float y0, float y1, ccColor4F color) {
-        CCPoint pts[4] = {
-            { x, y0 },
-            { x + WIDTH, y0 },
-            { x + WIDTH, y1 },
-            { x, y1 }
-        };
-
-        m_fields->draw->drawPolygon(
-            pts,
-            4,
-            color,
-            0.f,
-            color
-        );
+        m_fields->held[0] = m_fields->held[1] = false;
+        resetNotes();
     }
 
     void postUpdate(float dt) {
@@ -77,92 +213,99 @@ class $modify(HighwayLayer, PlayLayer) {
 
         auto f = m_fields.self();
 
-        if (!f->draw)
+        if (!f->root)
             return;
 
-        f->draw->clear();
-
-        // Calculate right-side highway position
-        auto winSize =
-            CCDirector::sharedDirector()->getWinSize();
-
-        float highwayLeft =
-            winSize.width - RIGHT_MARGIN
-            - (2.f * WIDTH + GAP);
+        reloadIfChanged();
+        f->root->removeAllChildren();
 
         double now = m_gameState.m_levelTime;
+        float scale = (TOP_Y - HIT_Y) / static_cast<float>(LOOKAHEAD);
 
-        float scale =
-            (TOP_Y - HIT_Y) /
-            static_cast<float>(LOOKAHEAD);
-
-        // Draw lanes and hit indicators
+        // Receptors
         for (int lane = 0; lane < 2; lane++) {
-            float x =
-                highwayLeft + lane * (WIDTH + GAP);
-
-            box(
-                x,
-                HIT_Y,
-                TOP_Y,
-                { 0.f, 0.f, 0.f, 0.35f }
-            );
-
-            bool held = f->open[lane] >= 0;
-
-            box(
-                x,
-                HIT_Y - 6.f,
-                HIT_Y,
-                held
-                    ? ccColor4F{ 1.f, 1.f, 0.2f, 1.f }
-                    : ccColor4F{ 1.f, 1.f, 1.f, 0.6f }
+            drawSprite(
+                !f->held[lane] ? "receptor_idle.png"_spr :
+                f->holding[lane] >= 0 ? "receptor_hit_note.png"_spr :
+                "receptor_hit_empty.png"_spr,
+                laneX(lane), HIT_Y
             );
         }
 
-        // Only display on the selected level
-        if (
-            m_isTestMode ||
-            geode::utils::string::toLower(
-                std::string(m_level->m_levelName)
-            ) != "ispywithmylittleeye"
-        ) {
+        if (!notesActive())
             return;
-        }
 
-        // Draw falling notes
-        for (auto const& n : MACRO) {
-            if (
-                n.end < now ||
-                n.start > now + LOOKAHEAD
-            ) {
-                continue;
+        bool missed = false;
+
+        for (size_t i = 0; i < f->notes.size(); i++) {
+            auto const& n = f->notes[i];
+
+            if (f->state[i] == 0 && now > n.start + SHIT) {
+                f->state[i] = 2;
+                missed = true;
             }
 
-            float y0 =
-                HIT_Y +
-                static_cast<float>(
-                    std::max(n.start - now, 0.0)
-                ) * scale;
+            bool hold = n.end - n.start >= HOLD_MIN;
+            bool hit = f->state[i] == 1;
 
-            float y1 =
-                HIT_Y +
-                static_cast<float>(n.end - now) * scale;
+            if (n.start > now + LOOKAHEAD)
+                continue;
+            if (hold ? n.end < now : (hit || now > n.start + SHIT))
+                continue;
 
-            y1 = std::min(
-                std::max(y1, y0 + 4.f),
-                TOP_Y
-            );
+            float x = laneX(n.lane);
+            float y = HIT_Y + static_cast<float>(n.start - now) * scale;
+            if (hit)
+                y = std::max(y, HIT_Y);
 
-            box(
-                highwayLeft + n.lane * (WIDTH + GAP),
-                y0,
-                y1,
-                n.lane == 0
-                    ? ccColor4F{ 0.2f, 0.8f, 1.f, 0.9f }
-                    : ccColor4F{ 1.f, 0.35f, 0.7f, 0.9f }
-            );
+            if (hold) {
+                float tail = std::min(
+                    HIT_Y + static_cast<float>(n.end - now) * scale,
+                    TOP_Y
+                );
+
+                if (tail > y) {
+                    if (auto body = drawSprite("hold_body.png"_spr, x, y)) {
+                        body->setScaleX(body->getScaleX() * 0.55f);
+                        body->setScaleY((tail - y) / body->getContentSize().height);
+                        body->setAnchorPoint({ 0.5f, 0.f });
+                    }
+                    if (auto cap = drawSprite("hold_end.png"_spr, x, tail)) {
+                        cap->setScale(cap->getScale() * 0.55f);
+                        cap->setAnchorPoint({ 0.5f, 0.f });
+                    }
+                }
+            }
+
+            drawSprite("note.png"_spr, x, y);
         }
+
+        if (missed && !m_player1->m_isDead)
+            showRating("shit.png"_spr);
+    }
+};
+
+// Pause menu button so the macro can be changed in game
+class $modify(MacroPauseLayer, PauseLayer) {
+    void customSetup() {
+        PauseLayer::customSetup();
+
+        auto menu = this->getChildByID("left-button-menu");
+        if (!menu)
+            return;
+
+        auto sprite = ButtonSprite::create("Macro");
+        sprite->setScale(0.6f);
+
+        auto button = CCMenuItemSpriteExtra::create(
+            sprite, this, menu_selector(MacroPauseLayer::onMacro)
+        );
+        menu->addChild(button);
+        menu->updateLayout();
+    }
+
+    void onMacro(CCObject*) {
+        openSettingsPopup(Mod::get());
     }
 };
 
