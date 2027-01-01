@@ -21,8 +21,8 @@ class $modify(HighwayLayer, PlayLayer) {
         int open[2] = { -1, -1 }; // index of the held note per lane
     };
 
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects)) return false;
+        bool init(GJGameLevel* level, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, dontCreateObjects)) return false;
         m_fields->draw = CCDrawNode::create();
         m_uiLayer->addChild(m_fields->draw, 100);
         return true;
