@@ -1,3 +1,4 @@
+
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -9,7 +10,6 @@
 #include <vector>
 #include <cmath>
 #include <cstdio>
-#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -55,8 +55,8 @@ class $modify(HighwayLayer, PlayLayer) {
         int holding[2] = { -1, -1 }; // note hit by the current press
     };
 
-    bool init(GJGameLevel* level, bool useReplay, bool dontCreateObjects) {
-        if (!PlayLayer::init(level, useReplay, dontCreateObjects))
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
+        if (!PlayLayer::init(level, dontCreateObjects))
             return false;
 
         m_fields->root = CCNode::create();
@@ -93,8 +93,8 @@ class $modify(HighwayLayer, PlayLayer) {
 
     void reloadIfChanged() {
         auto f = m_fields.self();
-        auto path = Mod::get()->getSettingValue<std::filesystem::path>("macro-file");
-        auto key = path.string();
+        auto path = Mod::get()->getSettingValue<asp::fs::Path>("macro-file");
+        std::string key(path.string());
 
         if (f->loaded && key == f->path)
             return;
