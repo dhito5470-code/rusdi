@@ -43,20 +43,21 @@ inline std::vector<Note> loadGdr2(std::string const& raw) {
     return notes;
 }
 
-inline std::vector<Note> loadMacro(std::filesystem::path const& path) {
+inline std::vector<Note> loadMacro(asp::fs::Path const& path) {
     std::vector<Note> notes;
 
-    std::ifstream file(path, std::ios::binary);
+    std::string name(path.string());
+    std::ifstream file(name, std::ios::binary);
     if (!file)
         return notes;
 
     std::stringstream buffer;
     buffer << file.rdbuf();
 
-    if (path.extension() == ".gdr2") {
+    if (name.ends_with(".gdr2")) {
         notes = loadGdr2(buffer.str());
     }
-    else if (path.extension() != ".json") {
+    else if (!name.ends_with(".json")) {
         std::string line;
         while (std::getline(buffer, line)) {
             double start, end;
