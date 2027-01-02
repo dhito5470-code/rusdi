@@ -317,25 +317,27 @@ class $modify(MacroPauseLayer, PauseLayer) {
     void customSetup() {
         PauseLayer::customSetup();
 
-        auto menu = this->getChildByID("left-button-menu");
-        if (!menu)
-            return;
+        // Our own menu, on the right side of the pause screen
+        auto winSize = CCDirector::sharedDirector()->getWinSize();
+        auto menu = CCMenu::create();
+        menu->setPosition({ winSize.width - 65.f, winSize.height / 2.f });
+        this->addChild(menu, 100);
 
-        auto sprite = ButtonSprite::create("Macro");
-        sprite->setScale(0.6f);
-
-        auto button = CCMenuItemSpriteExtra::create(
-            sprite, this, menu_selector(MacroPauseLayer::onMacro)
+        auto macroSprite = ButtonSprite::create("Macro");
+        macroSprite->setScale(0.6f);
+        auto macroButton = CCMenuItemSpriteExtra::create(
+            macroSprite, this, menu_selector(MacroPauseLayer::onMacro)
         );
-        menu->addChild(button);
+        macroButton->setPosition({ 0.f, 12.f });
+        menu->addChild(macroButton);
 
         auto pickSprite = ButtonSprite::create("Pick");
         pickSprite->setScale(0.6f);
-
-        menu->addChild(CCMenuItemSpriteExtra::create(
+        auto pickButton = CCMenuItemSpriteExtra::create(
             pickSprite, this, menu_selector(MacroPauseLayer::onPick)
-        ));
-        menu->updateLayout();
+        );
+        pickButton->setPosition({ 0.f, -22.f });
+        menu->addChild(pickButton);
     }
 
     void onPick(CCObject*) {
