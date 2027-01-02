@@ -3,6 +3,7 @@
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <Geode/binding/FLAlertLayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
 #include <Geode/ui/Notification.hpp>
 #include <algorithm>
@@ -10,6 +11,7 @@
 #include <vector>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 
@@ -23,6 +25,28 @@ struct Note {
 
 #include "macro.hpp"
 #include "loader.hpp"
+
+// "macro-name" holds the choice: empty = built-in, "*" = the picked file,
+// anything else = a file in the macro folder
+inline std::string pickedFile() {
+    return std::string(
+        Mod::get()->getSettingValue<asp::fs::Path>("macro-file").string()
+    );
+}
+
+// Picking a new file in the settings switches to it
+inline std::string currentMacro() {
+    auto picked = pickedFile();
+
+    if (picked != Mod::get()->getSavedValue<std::string>("last-picked")) {
+        Mod::get()->setSavedValue<std::string>("last-picked", picked);
+        Mod::get()->setSavedValue<std::string>(
+            "macro-name", std::string(picked.empty() ? "" : "*")
+        );
+    }
+
+    return Mod::get()->getSavedValue<std::string>("macro-name");
+}
 
 // Layout
 constexpr float RIGHT_MARGIN = 20.f;
@@ -93,8 +117,8 @@ class $modify(HighwayLayer, PlayLayer) {
 
     void reloadIfChanged() {
         auto f = m_fields.self();
-        auto path = Mod::get()->getSettingValue<asp::fs::Path>("macro-file");
-        std::string key(path.string());
+        auto name = currentMacro();
+        auto key = name + "|" + pickedFile();
 
         if (f->loaded && key == f->path)
             return;
@@ -102,15 +126,18 @@ class $modify(HighwayLayer, PlayLayer) {
         f->loaded = true;
         f->path = key;
 
-        if (key.empty()) {
+        if (name.empty()) {
             f->notes.assign(std::begin(MACRO), std::end(MACRO));
         }
         else {
-            f->notes = loadMacro(path);
-            Notification::create(
-                f->notes.empty() ? "Could not read that macro" : "Macro loaded",
-                f->notes.empty() ? NotificationIcon::Error : NotificationIcon::Success
-            )->show();
+            f->notes = loadMacro(
+                name == "*" ? pickedFile() : macroFolder() + "/" + name
+            );
+            if (f->notes.empty()) {
+                Notification::create(
+                    "Could not read that macro", NotificationIcon::Error
+                )->show();
+            }
         }
 
         resetNotes();
@@ -301,37 +328,53 @@ class $modify(MacroPauseLayer, PauseLayer) {
             sprite, this, menu_selector(MacroPauseLayer::onMacro)
         );
         menu->addChild(button);
+
+        auto pickSprite = ButtonSprite::create("Pick");
+        pickSprite->setScale(0.6f);
+
+        menu->addChild(CCMenuItemSpriteExtra::create(
+            pickSprite, this, menu_selector(MacroPauseLayer::onPick)
+        ));
         menu->updateLayout();
     }
 
-    void onMacro(CCObject*) {
+    void onPick(CCObject*) {
         openSettingsPopup(Mod::get());
     }
-};
 
-class $modify(GJBaseGameLayer) {
-    void handleButton(
-        bool down,
-        int button,
-        bool isPlayer1
-    ) {
-        GJBaseGameLayer::handleButton(
-            down,
-            button,
-            isPlayer1
-        );
+    // Each tap moves to the next macro in the folder, then back to built-in
+    void onMacro(CCObject*) {
+        auto current = currentMacro();
+        auto files = listMacros();
 
-        auto play = PlayLayer::get();
+        if (!pickedFile().empty())
+            files.insert(files.begin(), "*");
 
-        if (
-            button == 1 &&
-            play &&
-            static_cast<GJBaseGameLayer*>(play) == this
-        ) {
-            static_cast<HighwayLayer*>(play)->onInput(
-                down,
-                isPlayer1 ? 0 : 1
-            );
+        if (files.empty()) {
+            Mod::get()->setSavedValue<std::string>("macro-name", std::string());
+            FLAlertLayer::create(
+                "No macros yet",
+                "Put .gdr2, .json or .txt files in:\n" + macroFolder(),
+                "OK"
+            )->show();
+            return;
         }
+
+        auto found = std::find(files.begin(), files.end(), current);
+
+        std::string next;
+        if (current.empty())
+            next = files.front();
+        else if (found != files.end() && found + 1 != files.end())
+            next = *(found + 1);
+
+        Mod::get()->setSavedValue<std::string>("macro-name", next);
+
+        std::string label =
+            next.empty() ? "built-in" : next == "*" ? "picked file" : next;
+
+        Notification::create(
+            "Macro: " + label, NotificationIcon::Success
+        )->show();
     }
 };
