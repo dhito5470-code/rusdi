@@ -55,7 +55,7 @@ constexpr float WIDTH = 40.f;
 constexpr float GAP = 6.f;
 
 constexpr float HIT_Y = 55.f;
-constexpr float TOP_Y = 260.f;
+constexpr float TRAVEL = 205.f; // how far notes fall to the arrows
 
 constexpr double LOOKAHEAD = 1.5;
 
@@ -136,6 +136,13 @@ class $modify(HighwayLayer, PlayLayer) {
 
         std::map<int, bool> touches; // touch id -> began on the left half
         int holding[2] = { -1, -1 }; // note hit by the current press
+
+        float left = 0.f;   // left edge of the arrows
+        float hitY = HIT_Y; // height of the arrows
+        bool placed = false;
+        float airTime = 0.f;
+        float shake = 0.f;  // seconds of landing shake left
+        float clock = 0.f;
     };
 
     bool init(GJGameLevel* level, bool dontCreateObjects) {
@@ -217,11 +224,8 @@ class $modify(HighwayLayer, PlayLayer) {
             f->notes = merged;
         }
 
-        f->split = false;
-        for (auto const& n : f->notes) {
-            if (n.lane == 1)
-                f->split = true;
-        }
+        // two arrows always means separate halves of the screen
+        f->split = f->showSecond;
     }
 
     void reloadIfChanged() {
@@ -263,6 +267,9 @@ class $modify(HighwayLayer, PlayLayer) {
 
         spr->setScale(width / spr->getContentSize().width);
         spr->setPosition({ x, y });
+        spr->setOpacity(static_cast<unsigned char>(
+            Mod::get()->getSettingValue<int64_t>("opacity") * 255 / 100
+        ));
         m_fields->root->addChild(spr);
         return spr;
     }
@@ -272,14 +279,82 @@ class $modify(HighwayLayer, PlayLayer) {
     }
 
     float highwayLeft() {
-        float winWidth = CCDirector::sharedDirector()->getWinSize().width;
+        return m_fields->left;
+    }
+
+    // Where the arrows go this frame
+    void updatePosition(float dt) {
+        auto f = m_fields.self();
+        auto win = CCDirector::sharedDirector()->getWinSize();
         auto side = Mod::get()->getSettingValue<std::string>("note-side");
 
-        if (side == "Left")
-            return MARGIN;
-        if (side == "Center")
-            return (winWidth - highwayWidth()) / 2.f;
-        return winWidth - MARGIN - highwayWidth();
+        float left = win.width - MARGIN - highwayWidth();
+        float y = HIT_Y;
+
+        if (side == "Left") {
+            left = MARGIN;
+        }
+        else if (side == "Center") {
+            left = (win.width - highwayWidth()) / 2.f;
+        }
+        else if (side == "Custom") {
+            float px = Mod::get()->getSettingValue<int64_t>("arrow-x") / 100.f;
+            float py = Mod::get()->getSettingValue<int64_t>("arrow-y") / 100.f;
+            left = (win.width - highwayWidth()) * px;
+            y = WIDTH / 2.f + (win.height - WIDTH) * py;
+        }
+        else if (side == "Cube" && m_player1->getParent()) {
+            auto cube = m_player1->getParent()->convertToWorldSpace(
+                m_player1->getPosition()
+            );
+
+            // just behind the cube, following only part of its height
+            left = std::max(MARGIN, cube.x - highwayWidth() - 40.f);
+            y = std::clamp(HIT_Y + (cube.y - HIT_Y) * 0.4f, 40.f, 140.f);
+
+            // glide there instead of snapping
+            if (f->placed) {
+                float t = std::min(1.f, dt * 4.f);
+                left = f->left + (left - f->left) * t;
+                y = f->hitY + (y - f->hitY) * t;
+            }
+        }
+
+        f->left = left;
+        f->hitY = y;
+        f->placed = true;
+    }
+
+    // Gentle floating, plus a jolt when the player lands
+    void updateShake(float dt) {
+        auto f = m_fields.self();
+        f->clock += dt;
+
+        if (m_player1->m_isOnGround) {
+            if (f->airTime > 0.15f)
+                f->shake = 0.25f;
+            f->airTime = 0.f;
+        }
+        else {
+            f->airTime += dt;
+        }
+
+        float x = 0.f;
+        float y = 0.f;
+
+        if (Mod::get()->getSettingValue<bool>("idle-float"))
+            y += std::sin(f->clock * 2.5f) * 1.5f;
+
+        if (f->shake > 0.f) {
+            f->shake -= dt;
+            if (Mod::get()->getSettingValue<bool>("landing-shake")) {
+                float power = std::max(0.f, f->shake) / 0.25f * 4.f;
+                x += std::sin(f->clock * 90.f) * power * 0.5f;
+                y += std::cos(f->clock * 70.f) * power;
+            }
+        }
+
+        f->root->setPosition({ x, y });
     }
 
     // Player 2 is on the left, player 1 on the right
@@ -300,14 +375,15 @@ class $modify(HighwayLayer, PlayLayer) {
         if (!spr)
             return;
 
-        bool onLeft = Mod::get()->getSettingValue<std::string>("note-side") == "Left";
+        float winWidth = CCDirector::sharedDirector()->getWinSize().width;
+        bool onLeft = highwayLeft() + highwayWidth() / 2.f < winWidth / 2.f;
         float x = onLeft
             ? highwayLeft() + highwayWidth() + 55.f
             : highwayLeft() - 55.f;
 
         float scale = 80.f / spr->getContentSize().width;
         spr->setScale(scale * 1.3f);
-        spr->setPosition({ x, 140.f });
+        spr->setPosition({ x, f->hitY + 85.f });
         spr->runAction(CCScaleTo::create(0.1f, scale));
         spr->runAction(CCSequence::create(
             CCDelayTime::create(0.4f),
@@ -357,7 +433,7 @@ class $modify(HighwayLayer, PlayLayer) {
         auto f = m_fields.self();
         f->holding[lane] = -1;
 
-        if (!notesActive())
+        if (!Mod::get()->getSettingValue<bool>("enabled") || !notesActive())
             return;
 
         double now = m_gameState.m_levelTime;
@@ -404,10 +480,8 @@ class $modify(HighwayLayer, PlayLayer) {
     }
 
     void drawReceptor(int lane, float pulse) {
-        // without player 2 notes, its arrow copies player 1
-        int input = m_fields->split ? lane : 0;
-        bool held = isHeld(input);
-        bool hit = m_fields->holding[input] >= 0;
+        bool held = isHeld(lane);
+        bool hit = m_fields->holding[lane] >= 0;
 
         char const* file = lane == 0
             ? (!held ? "receptor_idle.png"_spr :
@@ -415,7 +489,7 @@ class $modify(HighwayLayer, PlayLayer) {
             : (!held ? "p2_receptor_idle.png"_spr :
                hit ? "p2_receptor_hit_note.png"_spr : "p2_receptor_hit_empty.png"_spr);
 
-        drawSprite(file, laneX(lane), HIT_Y, held ? WIDTH * 0.9f : WIDTH * pulse);
+        drawSprite(file, laneX(lane), m_fields->hitY, held ? WIDTH * 0.9f : WIDTH * pulse);
     }
 
     void drawSplashes(float dt) {
@@ -438,7 +512,7 @@ class $modify(HighwayLayer, PlayLayer) {
                     frame == 0 ? "splash_p1_0.png"_spr :
                     frame == 1 ? "splash_p1_1.png"_spr :
                     frame == 2 ? "splash_p1_2.png"_spr : "splash_p1_3.png"_spr,
-                    x, HIT_Y, size
+                    x, m_fields->hitY, size
                 );
             }
             else {
@@ -446,7 +520,7 @@ class $modify(HighwayLayer, PlayLayer) {
                     frame == 0 ? "splash_p2_0.png"_spr :
                     frame == 1 ? "splash_p2_1.png"_spr :
                     frame == 2 ? "splash_p2_2.png"_spr : "splash_p2_3.png"_spr,
-                    x, HIT_Y, size
+                    x, m_fields->hitY, size
                 );
             }
             i++;
@@ -467,14 +541,30 @@ class $modify(HighwayLayer, PlayLayer) {
         if (!f->root)
             return;
 
+        // Switched off: clear everything this mod has on screen
+        if (!Mod::get()->getSettingValue<bool>("enabled")) {
+            f->root->removeAllChildren();
+            f->splashes.clear();
+            if (f->rating) {
+                f->rating->removeFromParent();
+                f->rating = nullptr;
+            }
+            f->loaded = false; // reload and skip past notes when back on
+            return;
+        }
+
         if (!f->scanned)
             scanLevel();
 
         reloadIfChanged();
         f->root->removeAllChildren();
 
+        updatePosition(dt);
+        updateShake(dt);
+
         double now = m_gameState.m_levelTime;
-        float scale = (TOP_Y - HIT_Y) / static_cast<float>(LOOKAHEAD);
+        float hitY = f->hitY;
+        float scale = TRAVEL / static_cast<float>(LOOKAHEAD);
         float pulse = beatScale();
 
         drawReceptor(0, pulse);
@@ -504,14 +594,14 @@ class $modify(HighwayLayer, PlayLayer) {
 
             bool second = n.lane == 1;
             float x = laneX(n.lane);
-            float y = HIT_Y + static_cast<float>(n.start - now) * scale;
+            float y = hitY + static_cast<float>(n.start - now) * scale;
             if (hit)
-                y = std::max(y, HIT_Y);
+                y = std::max(y, hitY);
 
             if (hold) {
                 float tail = std::min(
-                    HIT_Y + static_cast<float>(n.end - now) * scale,
-                    TOP_Y
+                    hitY + static_cast<float>(n.end - now) * scale,
+                    hitY + TRAVEL
                 );
 
                 if (tail > y) {
