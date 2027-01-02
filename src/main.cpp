@@ -137,9 +137,16 @@ class $modify(HighwayLayer, PlayLayer) {
         std::map<int, bool> touches; // touch id -> began on the left half
         int holding[2] = { -1, -1 }; // note hit by the current press
 
-        float left = 0.f;   // left edge of the arrows
-        float hitY = HIT_Y; // height of the arrows
-        bool placed = false;
+        // one entry per player
+        float laneX[2] = { 0.f, 0.f };
+        float laneY[2] = { HIT_Y, HIT_Y };
+        float direction[2] = { 1.f, 1.f }; // 1: notes fall, -1: they rise
+
+        // cube tracking
+        float anchorY[2] = { HIT_Y, HIT_Y };
+        float inAir[2] = { 0.f, 0.f };
+        bool tracking[2] = { false, false };
+        float trackX[2] = { 0.f, 0.f };
         float airTime = 0.f;
         float shake = 0.f;  // seconds of landing shake left
         float clock = 0.f;
@@ -278,51 +285,102 @@ class $modify(HighwayLayer, PlayLayer) {
         return m_fields->showSecond ? 2.f * WIDTH + GAP : WIDTH;
     }
 
-    float highwayLeft() {
-        return m_fields->left;
+    // Moves a lane behind a cube, following only a little of each jump
+    void trackCube(int lane, PlayerObject* player, float offsetX, float dt) {
+        auto f = m_fields.self();
+        if (!player || !player->getParent())
+            return;
+
+        auto win = CCDirector::sharedDirector()->getWinSize();
+        auto cube = player->getParent()->convertToWorldSpace(player->getPosition());
+
+        // The anchor is the height of the surface the cube runs on. It
+        // also catches up during long flights (ship, wave, and so on).
+        f->inAir[lane] = player->m_isOnGround ? 0.f : f->inAir[lane] + dt;
+        if (!f->tracking[lane])
+            f->anchorY[lane] = cube.y;
+        if (player->m_isOnGround || f->inAir[lane] > 1.f)
+            f->anchorY[lane] += (cube.y - f->anchorY[lane]) * std::min(1.f, dt * 5.f);
+
+        float x = std::clamp(
+            cube.x - offsetX, MARGIN + WIDTH / 2.f, win.width - MARGIN - WIDTH / 2.f
+        );
+        float y = std::clamp(
+            f->anchorY[lane] + (cube.y - f->anchorY[lane]) * 0.1f,
+            WIDTH / 2.f, win.height - WIDTH / 2.f
+        );
+
+        float t = f->tracking[lane] ? std::min(1.f, dt * 10.f) : 1.f;
+        if (!f->tracking[lane])
+            f->trackX[lane] = x;
+        f->trackX[lane] += (x - f->trackX[lane]) * t;
+        f->laneX[lane] = f->trackX[lane];
+        f->laneY[lane] += (y - f->laneY[lane]) * t;
+        f->tracking[lane] = true;
     }
 
-    // Where the arrows go this frame
+    // Where each arrow goes this frame
     void updatePosition(float dt) {
         auto f = m_fields.self();
         auto win = CCDirector::sharedDirector()->getWinSize();
         auto side = Mod::get()->getSettingValue<std::string>("note-side");
+        auto dualMode = Mod::get()->getSettingValue<std::string>("dual-mode");
 
-        float left = win.width - MARGIN - highwayWidth();
+        // the dual setting only counts while two cubes are on screen
+        bool dual = m_gameState.m_isDualMode && f->showSecond;
+        if (!dual)
+            dualMode = "Same";
+
+        f->direction[0] = f->direction[1] = 1.f;
+
+        if (dualMode == "Track Both") {
+            trackCube(0, m_player1, WIDTH + 30.f, dt);
+            trackCube(1, m_player2, WIDTH + 30.f, dt);
+
+            // an arrow near the top gets its notes from below
+            for (int lane = 0; lane < 2; lane++) {
+                if (f->laneY[lane] > win.height * 0.55f)
+                    f->direction[lane] = -1.f;
+            }
+            return;
+        }
+
+        float width = highwayWidth();
+        float left = win.width - MARGIN - width;
         float y = HIT_Y;
 
-        if (side == "Left") {
+        if (dualMode == "Middle") {
+            left = (win.width - width) / 2.f;
+            y = win.height * 0.42f;
+        }
+        else if (side == "Left") {
             left = MARGIN;
         }
         else if (side == "Center") {
-            left = (win.width - highwayWidth()) / 2.f;
+            left = (win.width - width) / 2.f;
         }
         else if (side == "Custom") {
             float px = Mod::get()->getSettingValue<int64_t>("arrow-x") / 100.f;
             float py = Mod::get()->getSettingValue<int64_t>("arrow-y") / 100.f;
-            left = (win.width - highwayWidth()) * px;
+            left = (win.width - width) * px;
             y = WIDTH / 2.f + (win.height - WIDTH) * py;
         }
-        else if (side == "Cube" && m_player1->getParent()) {
-            auto cube = m_player1->getParent()->convertToWorldSpace(
-                m_player1->getPosition()
-            );
 
-            // just behind the cube, following only part of its height
-            left = std::max(MARGIN, cube.x - highwayWidth() - 40.f);
-            y = std::clamp(HIT_Y + (cube.y - HIT_Y) * 0.4f, 40.f, 140.f);
+        // Player 2 is on the left, player 1 on the right
+        float second = f->showSecond ? WIDTH + GAP : 0.f;
 
-            // glide there instead of snapping
-            if (f->placed) {
-                float t = std::min(1.f, dt * 4.f);
-                left = f->left + (left - f->left) * t;
-                y = f->hitY + (y - f->hitY) * t;
-            }
+        if (dualMode == "Same" && side == "Cube") {
+            trackCube(0, m_player1, 40.f + WIDTH / 2.f, dt);
+            f->laneX[1] = f->laneX[0];
+            f->laneX[0] += second;
+            f->laneY[1] = f->laneY[0];
+            return;
         }
 
-        f->left = left;
-        f->hitY = y;
-        f->placed = true;
+        f->tracking[0] = f->tracking[1] = false;
+        f->laneX[0] = left + second + WIDTH / 2.f;
+        f->laneX[1] = left + WIDTH / 2.f;
+        f->laneY[0] = f->laneY[1] = y;
     }
 
     // Gentle floating, plus a jolt when the player lands
@@ -357,11 +415,6 @@ class $modify(HighwayLayer, PlayLayer) {
         f->root->setPosition({ x, y });
     }
 
-    // Player 2 is on the left, player 1 on the right
-    float laneX(int lane) {
-        float offset = (m_fields->showSecond && lane == 0) ? WIDTH + GAP : 0.f;
-        return highwayLeft() + offset + WIDTH / 2.f;
-    }
 
     void showRating(char const* file) {
         auto f = m_fields.self();
@@ -376,14 +429,15 @@ class $modify(HighwayLayer, PlayLayer) {
             return;
 
         float winWidth = CCDirector::sharedDirector()->getWinSize().width;
-        bool onLeft = highwayLeft() + highwayWidth() / 2.f < winWidth / 2.f;
-        float x = onLeft
-            ? highwayLeft() + highwayWidth() + 55.f
-            : highwayLeft() - 55.f;
+        float first = f->laneX[0];
+        float other = f->showSecond ? f->laneX[1] : first;
+        float x = first < winWidth / 2.f
+            ? std::max(first, other) + 75.f
+            : std::min(first, other) - 75.f;
 
         float scale = 80.f / spr->getContentSize().width;
         spr->setScale(scale * 1.3f);
-        spr->setPosition({ x, f->hitY + 85.f });
+        spr->setPosition({ x, std::min(f->laneY[0] + 85.f, 260.f) });
         spr->runAction(CCScaleTo::create(0.1f, scale));
         spr->runAction(CCSequence::create(
             CCDelayTime::create(0.4f),
@@ -489,7 +543,7 @@ class $modify(HighwayLayer, PlayLayer) {
             : (!held ? "p2_receptor_idle.png"_spr :
                hit ? "p2_receptor_hit_note.png"_spr : "p2_receptor_hit_empty.png"_spr);
 
-        drawSprite(file, laneX(lane), m_fields->hitY, held ? WIDTH * 0.9f : WIDTH * pulse);
+        drawSprite(file, m_fields->laneX[lane], m_fields->laneY[lane], held ? WIDTH * 0.9f : WIDTH * pulse);
     }
 
     void drawSplashes(float dt) {
@@ -504,7 +558,8 @@ class $modify(HighwayLayer, PlayLayer) {
             }
 
             int lane = splashes[i].lane;
-            float x = laneX(lane);
+            float x = m_fields->laneX[lane];
+            float y = m_fields->laneY[lane];
             float size = WIDTH * 2.3f;
 
             if (lane == 0) {
@@ -512,7 +567,7 @@ class $modify(HighwayLayer, PlayLayer) {
                     frame == 0 ? "splash_p1_0.png"_spr :
                     frame == 1 ? "splash_p1_1.png"_spr :
                     frame == 2 ? "splash_p1_2.png"_spr : "splash_p1_3.png"_spr,
-                    x, m_fields->hitY, size
+                    x, y, size
                 );
             }
             else {
@@ -520,7 +575,7 @@ class $modify(HighwayLayer, PlayLayer) {
                     frame == 0 ? "splash_p2_0.png"_spr :
                     frame == 1 ? "splash_p2_1.png"_spr :
                     frame == 2 ? "splash_p2_2.png"_spr : "splash_p2_3.png"_spr,
-                    x, m_fields->hitY, size
+                    x, y, size
                 );
             }
             i++;
@@ -563,7 +618,6 @@ class $modify(HighwayLayer, PlayLayer) {
         updateShake(dt);
 
         double now = m_gameState.m_levelTime;
-        float hitY = f->hitY;
         float scale = TRAVEL / static_cast<float>(LOOKAHEAD);
         float pulse = beatScale();
 
@@ -593,30 +647,36 @@ class $modify(HighwayLayer, PlayLayer) {
                 continue;
 
             bool second = n.lane == 1;
-            float x = laneX(n.lane);
-            float y = hitY + static_cast<float>(n.start - now) * scale;
+            float x = f->laneX[n.lane];
+            float hitY = f->laneY[n.lane];
+            float dir = f->direction[n.lane];
+
+            // distance still to travel to the arrow
+            float ahead = static_cast<float>(n.start - now) * scale;
             if (hit)
-                y = std::max(y, hitY);
+                ahead = std::max(ahead, 0.f);
+            float y = hitY + dir * ahead;
 
             if (hold) {
-                float tail = std::min(
-                    hitY + static_cast<float>(n.end - now) * scale,
-                    hitY + TRAVEL
+                float end = std::min(
+                    static_cast<float>(n.end - now) * scale, TRAVEL
                 );
 
-                if (tail > y) {
+                if (end > ahead) {
+                    CCPoint anchor = { 0.5f, dir > 0.f ? 0.f : 1.f };
                     char const* bodyFile =
                         second ? "p2_hold_body.png"_spr : "hold_body.png"_spr;
                     if (auto body = drawSprite(bodyFile, x, y)) {
                         body->setScaleX(body->getScaleX() * 0.55f);
-                        body->setScaleY((tail - y) / body->getContentSize().height);
-                        body->setAnchorPoint({ 0.5f, 0.f });
+                        body->setScaleY((end - ahead) / body->getContentSize().height);
+                        body->setAnchorPoint(anchor);
                     }
                     char const* capFile =
                         second ? "p2_hold_end.png"_spr : "hold_end.png"_spr;
-                    if (auto cap = drawSprite(capFile, x, tail)) {
+                    if (auto cap = drawSprite(capFile, x, hitY + dir * end)) {
                         cap->setScale(cap->getScale() * 0.55f);
-                        cap->setAnchorPoint({ 0.5f, 0.f });
+                        cap->setFlipY(dir < 0.f);
+                        cap->setAnchorPoint(anchor);
                     }
                 }
             }
@@ -676,7 +736,7 @@ class $modify(MacroPauseLayer, PauseLayer) {
             Mod::get()->setSavedValue<std::string>("macro-name", std::string());
             FLAlertLayer::create(
                 "No macros yet",
-                "Put .gdr2, .json or .txt files in:\n" + macroFolder(),
+                "Put .gdr, .gdr2, .json or .txt files in:\n" + macroFolder(),
                 "OK"
             )->show();
             return;
