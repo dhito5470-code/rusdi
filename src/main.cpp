@@ -193,6 +193,10 @@ class $modify(HighwayLayer, PlayLayer) {
         if (lane < 0 || lane > 1)
             return;
 
+        // The hook and the check in postUpdate can both report one press
+        if (f->held[lane] == down)
+            return;
+
         f->held[lane] = down;
         f->holding[lane] = -1;
 
@@ -248,6 +252,12 @@ class $modify(HighwayLayer, PlayLayer) {
 
         double now = m_gameState.m_levelTime;
         float scale = (TOP_Y - HIT_Y) / static_cast<float>(LOOKAHEAD);
+
+        // Also read the buttons from the players themselves, in case the
+        // handleButton hook does not run on this device
+        onInput(m_player1->m_holdingButtons[1], 0);
+        if (m_levelSettings->m_twoPlayerMode)
+            onInput(m_player2->m_holdingButtons[1], 1);
 
         // Receptors
         for (int lane = 0; lane < 2; lane++) {
