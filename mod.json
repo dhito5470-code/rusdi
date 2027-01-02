@@ -8,7 +8,7 @@
     },
     "id": "yourname.click-highway",
     "name": "Click Highway",
-    "version": "v1.3.3",
+    "version": "v1.4.0",
     "developer": "yourname",
     "description": "Shows your macro's clicks as falling mania-style notes.",
     "resources": {
@@ -41,6 +41,35 @@
             "name": "Level Name",
             "description": "Notes only show on this level. Leave empty for every level.",
             "default": "ispywithmylittleeye"
+        },
+        "note-side": {
+            "type": "string",
+            "name": "Note Side",
+            "default": "Right",
+            "one-of": [
+                "Left",
+                "Right",
+                "Center"
+            ]
+        },
+        "hide-second-player": {
+            "type": "bool",
+            "name": "Hide Unused Player 2",
+            "description": "Show the player 2 arrow only on levels with dual or 2-player mode.",
+            "default": true
+        },
+        "beat-bounce": {
+            "type": "bool",
+            "name": "Beat Bounce",
+            "default": true
+        },
+        "bpm": {
+            "type": "float",
+            "name": "Song BPM",
+            "description": "Speed of the beat bounce.",
+            "default": 120,
+            "min": 30,
+            "max": 400
         }
     }
 }
