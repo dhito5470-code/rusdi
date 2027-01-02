@@ -8,7 +8,7 @@
     },
     "id": "yourname.click-highway",
     "name": "Click Highway",
-    "version": "v1.4.0",
+    "version": "v1.6.0",
     "developer": "yourname",
     "description": "Shows your macro's clicks as falling mania-style notes.",
     "resources": {
@@ -17,6 +17,12 @@
         ]
     },
     "settings": {
+        "enabled": {
+            "type": "bool",
+            "name": "Enable Mod",
+            "description": "Turn the arrows, notes and ratings on or off.",
+            "default": true
+        },
         "macro-file": {
             "type": "file",
             "name": "Macro File",
@@ -49,8 +55,11 @@
             "one-of": [
                 "Left",
                 "Right",
-                "Center"
-            ]
+                "Center",
+                "Custom",
+                "Cube"
+            ],
+            "description": "Cube follows the player. Custom uses Arrow X and Y."
         },
         "hide-second-player": {
             "type": "bool",
@@ -70,6 +79,48 @@
             "default": 120,
             "min": 30,
             "max": 400
+        },
+        "arrow-x": {
+            "type": "int",
+            "name": "Arrow X (%)",
+            "description": "Used when Note Side is Custom.",
+            "default": 80,
+            "min": 0,
+            "max": 100,
+            "control": {
+                "slider": true
+            }
+        },
+        "arrow-y": {
+            "type": "int",
+            "name": "Arrow Y (%)",
+            "description": "Used when Note Side is Custom.",
+            "default": 15,
+            "min": 0,
+            "max": 100,
+            "control": {
+                "slider": true
+            }
+        },
+        "idle-float": {
+            "type": "bool",
+            "name": "Idle Float",
+            "default": true
+        },
+        "landing-shake": {
+            "type": "bool",
+            "name": "Landing Shake",
+            "default": true
+        },
+        "opacity": {
+            "type": "int",
+            "name": "Arrow Opacity (%)",
+            "default": 100,
+            "min": 10,
+            "max": 100,
+            "control": {
+                "slider": true
+            }
         }
     }
 }
