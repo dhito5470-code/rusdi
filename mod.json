@@ -8,7 +8,7 @@
     },
     "id": "yourname.click-highway",
     "name": "Click Highway",
-    "version": "v1.3.1",
+    "version": "v1.3.2",
     "developer": "yourname",
     "description": "Shows your macro's clicks as falling mania-style notes.",
     "resources": {
