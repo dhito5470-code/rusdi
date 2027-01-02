@@ -6,11 +6,11 @@
         "mac": "2.2091",
         "ios": "2.2091"
     },
-    "id": "yourname.click-highway",
-    "name": "Click Highway",
+    "id": "subspaces.funky-jump-friday",
+    "name": "Funky Jump Friday",
     "version": "v2.0.0",
-    "developer": "yourname",
-    "description": "Shows your macro's clicks as falling mania-style notes.",
+    "developer": "subspaces",
+    "description": "basically fnf in geometry dash lol",
     "resources": {
         "sprites": [
             "resources/*.png"
