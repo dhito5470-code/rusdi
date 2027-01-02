@@ -8,7 +8,7 @@
     },
     "id": "yourname.click-highway",
     "name": "Click Highway",
-    "version": "v1.2.0",
+    "version": "v1.3.1",
     "developer": "yourname",
     "description": "Shows your macro's clicks as falling mania-style notes.",
     "resources": {
@@ -20,7 +20,7 @@
         "macro-file": {
             "type": "file",
             "name": "Macro File",
-            "description": "A .gdr2, .gdr.json or .txt macro. Leave empty to use the built-in one.",
+            "description": "A .gdr2, .gdr.json or .txt macro.",
             "default": "",
             "control": {
                 "dialog": "open",
