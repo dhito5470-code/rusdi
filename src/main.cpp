@@ -285,7 +285,18 @@ class $modify(HighwayLayer, PlayLayer) {
         return m_fields->showSecond ? 2.f * WIDTH + GAP : WIDTH;
     }
 
-    // Moves a lane behind a cube, following only a little of each jump
+    bool cubeBehind() {
+        return Mod::get()->getSettingValue<std::string>("cube-position") == "Behind";
+    }
+
+    float cubeDistance() {
+        return static_cast<float>(
+            Mod::get()->getSettingValue<int64_t>("cube-distance")
+        );
+    }
+
+    // Keeps a lane near a cube, on the side picked in the
+    // settings, following a softened version of it
     void trackCube(int lane, PlayerObject* player, float offsetX, float dt) {
         auto f = m_fields.self();
         if (!player || !player->getParent())
@@ -302,15 +313,21 @@ class $modify(HighwayLayer, PlayLayer) {
         if (player->m_isOnGround || f->inAir[lane] > 1.f)
             f->anchorY[lane] += (cube.y - f->anchorY[lane]) * std::min(1.f, dt * 5.f);
 
+        if (player->m_isGoingLeft)
+            offsetX = -offsetX;
+
+        float follow =
+            Mod::get()->getSettingValue<int64_t>("jump-follow") / 100.f;
+
         float x = std::clamp(
-            cube.x - offsetX, MARGIN + WIDTH / 2.f, win.width - MARGIN - WIDTH / 2.f
+            cube.x + offsetX, MARGIN + WIDTH / 2.f, win.width - MARGIN - WIDTH / 2.f
         );
         float y = std::clamp(
-            f->anchorY[lane] + (cube.y - f->anchorY[lane]) * 0.1f,
+            f->anchorY[lane] + (cube.y - f->anchorY[lane]) * follow,
             WIDTH / 2.f, win.height - WIDTH / 2.f
         );
 
-        float t = f->tracking[lane] ? std::min(1.f, dt * 10.f) : 1.f;
+        float t = f->tracking[lane] ? std::min(1.f, dt * 12.f) : 1.f;
         if (!f->tracking[lane])
             f->trackX[lane] = x;
         f->trackX[lane] += (x - f->trackX[lane]) * t;
@@ -334,8 +351,11 @@ class $modify(HighwayLayer, PlayLayer) {
         f->direction[0] = f->direction[1] = 1.f;
 
         if (dualMode == "Track Both") {
-            trackCube(0, m_player1, WIDTH + 30.f, dt);
-            trackCube(1, m_player2, WIDTH + 30.f, dt);
+            // blue stays left of green, matching the screen halves
+            float near = cubeDistance();
+            float far = near + WIDTH + GAP;
+            trackCube(0, m_player1, cubeBehind() ? -near : far, dt);
+            trackCube(1, m_player2, cubeBehind() ? -far : near, dt);
 
             // an arrow near the top gets its notes from below
             for (int lane = 0; lane < 2; lane++) {
@@ -370,7 +390,8 @@ class $modify(HighwayLayer, PlayLayer) {
         float second = f->showSecond ? WIDTH + GAP : 0.f;
 
         if (dualMode == "Same" && side == "Cube") {
-            trackCube(0, m_player1, 40.f + WIDTH / 2.f, dt);
+            float offset = cubeBehind() ? -(cubeDistance() + second) : cubeDistance();
+            trackCube(0, m_player1, offset, dt);
             f->laneX[1] = f->laneX[0];
             f->laneX[0] += second;
             f->laneY[1] = f->laneY[0];
@@ -708,7 +729,7 @@ class $modify(MacroPauseLayer, PauseLayer) {
         auto macroButton = CCMenuItemSpriteExtra::create(
             macroSprite, this, menu_selector(MacroPauseLayer::onMacro)
         );
-        macroButton->setPosition({ 0.f, 12.f });
+        macroButton->setPosition({ 0.f, -4.f });
         menu->addChild(macroButton);
 
         auto pickSprite = ButtonSprite::create("Pick");
@@ -716,8 +737,27 @@ class $modify(MacroPauseLayer, PauseLayer) {
         auto pickButton = CCMenuItemSpriteExtra::create(
             pickSprite, this, menu_selector(MacroPauseLayer::onPick)
         );
-        pickButton->setPosition({ 0.f, -22.f });
+        pickButton->setPosition({ 0.f, -38.f });
         menu->addChild(pickButton);
+
+        auto toggle = CCMenuItemSpriteExtra::create(
+            toggleSprite(), this, menu_selector(MacroPauseLayer::onToggle)
+        );
+        toggle->setPosition({ 0.f, 30.f });
+        menu->addChild(toggle);
+    }
+
+    ButtonSprite* toggleSprite() {
+        bool on = Mod::get()->getSettingValue<bool>("enabled");
+        auto sprite = ButtonSprite::create(on ? "Mod: ON" : "Mod: OFF");
+        sprite->setScale(0.6f);
+        return sprite;
+    }
+
+    void onToggle(CCObject* sender) {
+        bool on = Mod::get()->getSettingValue<bool>("enabled");
+        Mod::get()->setSettingValue<bool>("enabled", !on);
+        static_cast<CCMenuItemSpriteExtra*>(sender)->setNormalImage(toggleSprite());
     }
 
     void onPick(CCObject*) {
