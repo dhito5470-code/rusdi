@@ -8,7 +8,7 @@
     },
     "id": "yourname.click-highway",
     "name": "Click Highway",
-    "version": "v1.6.0",
+    "version": "v1.8.0",
     "developer": "yourname",
     "description": "Shows your macro's clicks as falling mania-style notes.",
     "resources": {
@@ -26,14 +26,15 @@
         "macro-file": {
             "type": "file",
             "name": "Macro File",
-            "description": "A .gdr2, .gdr.json or .txt macro.",
+            "description": "A .gdr, .gdr2, .json or .txt macro.",
             "default": "",
             "control": {
                 "dialog": "open",
                 "filters": [
                     {
-                        "description": "Macros (.gdr2, .json, .txt)",
+                        "description": "Macros",
                         "files": [
+                            "*.gdr",
                             "*.gdr2",
                             "*.json",
                             "*.txt"
@@ -59,7 +60,7 @@
                 "Custom",
                 "Cube"
             ],
-            "description": "Cube follows the player. Custom uses Arrow X and Y."
+            "description": "Cube tracks the player. Custom uses Arrow X and Y."
         },
         "hide-second-player": {
             "type": "bool",
@@ -121,6 +122,17 @@
             "control": {
                 "slider": true
             }
+        },
+        "dual-mode": {
+            "type": "string",
+            "name": "Dual Mode Arrows",
+            "description": "Used only while two cubes are on screen. Same keeps your Note Side.",
+            "default": "Same",
+            "one-of": [
+                "Same",
+                "Middle",
+                "Track Both"
+            ]
         }
     }
 }
