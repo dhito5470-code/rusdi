@@ -10,6 +10,26 @@ struct HighwayReplay : gdr::Replay<HighwayReplay, gdr::Input<>> {
     HighwayReplay() : Replay("ClickHighway", 1) {}
 };
 
+inline std::string macroFolder() {
+    return std::string(Mod::get()->getConfigDir(true).string());
+}
+
+// File names of all macros in the folder, sorted
+inline std::vector<std::string> listMacros() {
+    std::vector<std::string> names;
+    std::error_code error;
+
+    std::filesystem::directory_iterator it(macroFolder(), error), end;
+    for (; !error && it != end; it.increment(error)) {
+        auto name = it->path().filename().string();
+        if (name.ends_with(".gdr2") || name.ends_with(".json") || name.ends_with(".txt"))
+            names.push_back(name);
+    }
+
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
 inline std::vector<Note> loadGdr2(std::string const& raw) {
     std::vector<Note> notes;
     std::vector<uint8_t> data(raw.begin(), raw.end());
@@ -43,10 +63,9 @@ inline std::vector<Note> loadGdr2(std::string const& raw) {
     return notes;
 }
 
-inline std::vector<Note> loadMacro(asp::fs::Path const& path) {
+inline std::vector<Note> loadMacro(std::string const& name) {
     std::vector<Note> notes;
 
-    std::string name(path.string());
     std::ifstream file(name, std::ios::binary);
     if (!file)
         return notes;
@@ -54,7 +73,7 @@ inline std::vector<Note> loadMacro(asp::fs::Path const& path) {
     std::stringstream buffer;
     buffer << file.rdbuf();
 
-    if (name.ends_with(".gdr2")) {
+    if (buffer.str().starts_with("GDR")) { // gdr2, whatever the file is called
         notes = loadGdr2(buffer.str());
     }
     else if (!name.ends_with(".json")) {
