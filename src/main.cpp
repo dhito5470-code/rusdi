@@ -1,7 +1,6 @@
 
 #include <Geode/Geode.hpp>
 #include <Geode/modify/PlayLayer.hpp>
-#include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/binding/FLAlertLayer.hpp>
 #include <Geode/ui/GeodeUI.hpp>
@@ -9,6 +8,8 @@
 #include <algorithm>
 #include <string>
 #include <vector>
+#include <map>
+#include <functional>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -49,7 +50,7 @@ inline std::string currentMacro() {
 }
 
 // Layout
-constexpr float RIGHT_MARGIN = 20.f;
+constexpr float MARGIN = 20.f;
 constexpr float WIDTH = 40.f;
 constexpr float GAP = 6.f;
 
@@ -67,15 +68,73 @@ constexpr double GOOD = 0.090;
 constexpr double BAD = 0.135;
 constexpr double SHIT = 0.180;
 
+// Seconds each of the 4 note splash frames stays up
+constexpr float SPLASH_FRAME = 0.05f;
+
+constexpr int DUAL_PORTAL_ID = 286;
+
+// Watches every touch without taking it away from the game
+class TouchCatcher : public CCLayer {
+public:
+    std::function<void(int, bool, bool)> onTouch; // id, down, left half
+
+    static TouchCatcher* create() {
+        auto ret = new TouchCatcher();
+        if (ret->init()) {
+            ret->autorelease();
+            ret->setTouchEnabled(true);
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+
+    void registerWithTouchDispatcher() override {
+        CCDirector::sharedDirector()->getTouchDispatcher()
+            ->addTargetedDelegate(this, -500, false);
+    }
+
+    bool ccTouchBegan(CCTouch* touch, CCEvent*) override {
+        float half = CCDirector::sharedDirector()->getWinSize().width / 2.f;
+        if (onTouch)
+            onTouch(touch->getID(), true, touch->getLocation().x < half);
+        return true;
+    }
+
+    void ccTouchEnded(CCTouch* touch, CCEvent*) override {
+        if (onTouch)
+            onTouch(touch->getID(), false, false);
+    }
+
+    void ccTouchCancelled(CCTouch* touch, CCEvent* event) override {
+        this->ccTouchEnded(touch, event);
+    }
+};
+
+struct Splash {
+    int lane;
+    float time;
+};
+
 class $modify(HighwayLayer, PlayLayer) {
     struct Fields {
         CCNode* root = nullptr;
         CCNode* rating = nullptr;
-        std::vector<Note> notes;
+
+        std::vector<Note> raw;   // as loaded from the macro
+        std::vector<Note> notes; // as shown on this level
         std::vector<char> state; // 0 waiting, 1 hit, 2 missed
+        std::vector<Splash> splashes;
         std::string path;
         bool loaded = false;
-        bool held[2] = { false, false };
+
+        bool scanned = false;
+        bool dual = false;
+        bool twoPlayer = false;
+        bool showSecond = false;
+        bool split = false; // right half = player 1, left half = player 2
+
+        std::map<int, bool> touches; // touch id -> began on the left half
         int holding[2] = { -1, -1 }; // note hit by the current press
     };
 
@@ -85,6 +144,12 @@ class $modify(HighwayLayer, PlayLayer) {
 
         m_fields->root = CCNode::create();
         m_uiLayer->addChild(m_fields->root, 100);
+
+        auto catcher = TouchCatcher::create();
+        catcher->onTouch = [this](int id, bool down, bool left) {
+            this->handleTouch(id, down, left);
+        };
+        m_uiLayer->addChild(catcher);
 
         return true;
     }
@@ -102,6 +167,19 @@ class $modify(HighwayLayer, PlayLayer) {
         );
     }
 
+    // Does anything in this level use a second player?
+    void scanLevel() {
+        auto f = m_fields.self();
+        f->scanned = true;
+        f->twoPlayer = m_levelSettings->m_twoPlayerMode;
+        f->dual = f->twoPlayer || m_levelSettings->m_startDual;
+
+        for (auto object : CCArrayExt<GameObject*>(m_objects)) {
+            if (object->m_objectID == DUAL_PORTAL_ID)
+                f->dual = true;
+        }
+    }
+
     // Skip everything already behind us (after a restart or macro change)
     void resetNotes() {
         auto f = m_fields.self();
@@ -113,51 +191,101 @@ class $modify(HighwayLayer, PlayLayer) {
                 f->state[i] = 2;
         }
         f->holding[0] = f->holding[1] = -1;
+        f->splashes.clear();
+    }
+
+    void buildNotes() {
+        auto f = m_fields.self();
+        f->notes = f->raw;
+
+        bool hasFirst = false;
+        for (auto const& n : f->notes) {
+            if (n.lane == 0)
+                hasFirst = true;
+        }
+
+        // Some bots save everything as player 2: move it to player 1
+        if (!f->showSecond || (!f->twoPlayer && !hasFirst)) {
+            std::vector<Note> merged;
+            for (auto n : f->notes) {
+                n.lane = 0;
+                // the same press recorded for both players counts once
+                if (!merged.empty() && std::abs(merged.back().start - n.start) < 0.02)
+                    continue;
+                merged.push_back(n);
+            }
+            f->notes = merged;
+        }
+
+        f->split = false;
+        for (auto const& n : f->notes) {
+            if (n.lane == 1)
+                f->split = true;
+        }
     }
 
     void reloadIfChanged() {
         auto f = m_fields.self();
         auto name = currentMacro();
-        auto key = name + "|" + pickedFile();
+        bool showSecond =
+            f->dual || !Mod::get()->getSettingValue<bool>("hide-second-player");
+        auto key = name + "|" + pickedFile() + (showSecond ? "|2" : "|1");
 
         if (f->loaded && key == f->path)
             return;
 
         f->loaded = true;
         f->path = key;
+        f->showSecond = showSecond;
 
         if (name.empty()) {
-            f->notes.assign(std::begin(MACRO), std::end(MACRO));
+            f->raw.assign(std::begin(MACRO), std::end(MACRO));
         }
         else {
-            f->notes = loadMacro(
+            f->raw = loadMacro(
                 name == "*" ? pickedFile() : macroFolder() + "/" + name
             );
-            if (f->notes.empty()) {
+            if (f->raw.empty()) {
                 Notification::create(
                     "Could not read that macro", NotificationIcon::Error
                 )->show();
             }
         }
 
+        buildNotes();
         resetNotes();
     }
 
-    CCSprite* drawSprite(char const* file, float x, float y) {
+    CCSprite* drawSprite(char const* file, float x, float y, float width = WIDTH) {
         auto spr = CCSprite::create(file);
         if (!spr)
             return nullptr;
 
-        spr->setScale(WIDTH / spr->getContentSize().width);
+        spr->setScale(width / spr->getContentSize().width);
         spr->setPosition({ x, y });
         m_fields->root->addChild(spr);
         return spr;
     }
 
-    float laneX(int lane) {
+    float highwayWidth() {
+        return m_fields->showSecond ? 2.f * WIDTH + GAP : WIDTH;
+    }
+
+    float highwayLeft() {
         float winWidth = CCDirector::sharedDirector()->getWinSize().width;
-        return winWidth - RIGHT_MARGIN - (2.f * WIDTH + GAP)
-            + lane * (WIDTH + GAP) + WIDTH / 2.f;
+        auto side = Mod::get()->getSettingValue<std::string>("note-side");
+
+        if (side == "Left")
+            return MARGIN;
+        if (side == "Center")
+            return (winWidth - highwayWidth()) / 2.f;
+        return winWidth - MARGIN - highwayWidth();
+    }
+
+    // Player 2 is on the left, player 1 on the right
+    float laneX(int lane) {
+        float offset = (m_fields->showSecond && lane == 0) ? WIDTH + GAP : 0.f;
+        return highwayLeft() + offset + WIDTH / 2.f;
     }
 
     void showRating(char const* file) {
@@ -172,9 +300,14 @@ class $modify(HighwayLayer, PlayLayer) {
         if (!spr)
             return;
 
+        bool onLeft = Mod::get()->getSettingValue<std::string>("note-side") == "Left";
+        float x = onLeft
+            ? highwayLeft() + highwayWidth() + 55.f
+            : highwayLeft() - 55.f;
+
         float scale = 80.f / spr->getContentSize().width;
         spr->setScale(scale * 1.3f);
-        spr->setPosition({ laneX(0) - 75.f, 140.f });
+        spr->setPosition({ x, 140.f });
         spr->runAction(CCScaleTo::create(0.1f, scale));
         spr->runAction(CCSequence::create(
             CCDelayTime::create(0.4f),
@@ -187,20 +320,44 @@ class $modify(HighwayLayer, PlayLayer) {
         f->rating = spr;
     }
 
-    void onInput(bool down, int lane) {
+    int laneOfTouch(bool leftHalf) {
+        return (m_fields->split && leftHalf) ? 1 : 0;
+    }
+
+    bool isHeld(int lane) {
+        for (auto const& touch : m_fields->touches) {
+            if (laneOfTouch(touch.second) == lane)
+                return true;
+        }
+        return false;
+    }
+
+    void handleTouch(int id, bool down, bool leftHalf) {
         auto f = m_fields.self();
 
-        if (lane < 0 || lane > 1)
+        if (down) {
+            if (m_isPaused)
+                return;
+            f->touches[id] = leftHalf;
+            press(laneOfTouch(leftHalf));
+            return;
+        }
+
+        auto found = f->touches.find(id);
+        if (found == f->touches.end())
             return;
 
-        // The hook and the check in postUpdate can both report one press
-        if (f->held[lane] == down)
-            return;
+        int lane = laneOfTouch(found->second);
+        f->touches.erase(found);
+        if (!isHeld(lane))
+            f->holding[lane] = -1;
+    }
 
-        f->held[lane] = down;
+    void press(int lane) {
+        auto f = m_fields.self();
         f->holding[lane] = -1;
 
-        if (!down || !notesActive())
+        if (!notesActive())
             return;
 
         double now = m_gameState.m_levelTime;
@@ -225,6 +382,9 @@ class $modify(HighwayLayer, PlayLayer) {
         f->state[best] = 1;
         f->holding[lane] = best;
 
+        if (bestDiff <= GOOD)
+            f->splashes.push_back({ lane, 0.f });
+
         showRating(
             bestDiff <= SICK ? "sick.png"_spr :
             bestDiff <= GOOD ? "good.png"_spr :
@@ -232,10 +392,70 @@ class $modify(HighwayLayer, PlayLayer) {
         );
     }
 
+    // Arrows swell on each beat, then settle
+    float beatScale() {
+        if (!Mod::get()->getSettingValue<bool>("beat-bounce"))
+            return 1.f;
+
+        double beats = m_gameState.m_levelTime
+            * Mod::get()->getSettingValue<double>("bpm") / 60.0;
+        float rest = 1.f - static_cast<float>(beats - std::floor(beats));
+        return 1.f + 0.18f * rest * rest * rest;
+    }
+
+    void drawReceptor(int lane, float pulse) {
+        // without player 2 notes, its arrow copies player 1
+        int input = m_fields->split ? lane : 0;
+        bool held = isHeld(input);
+        bool hit = m_fields->holding[input] >= 0;
+
+        char const* file = lane == 0
+            ? (!held ? "receptor_idle.png"_spr :
+               hit ? "receptor_hit_note.png"_spr : "receptor_hit_empty.png"_spr)
+            : (!held ? "p2_receptor_idle.png"_spr :
+               hit ? "p2_receptor_hit_note.png"_spr : "p2_receptor_hit_empty.png"_spr);
+
+        drawSprite(file, laneX(lane), HIT_Y, held ? WIDTH * 0.9f : WIDTH * pulse);
+    }
+
+    void drawSplashes(float dt) {
+        auto& splashes = m_fields->splashes;
+
+        for (size_t i = 0; i < splashes.size();) {
+            splashes[i].time += dt;
+            int frame = static_cast<int>(splashes[i].time / SPLASH_FRAME);
+            if (frame > 3) {
+                splashes.erase(splashes.begin() + i);
+                continue;
+            }
+
+            int lane = splashes[i].lane;
+            float x = laneX(lane);
+            float size = WIDTH * 2.3f;
+
+            if (lane == 0) {
+                drawSprite(
+                    frame == 0 ? "splash_p1_0.png"_spr :
+                    frame == 1 ? "splash_p1_1.png"_spr :
+                    frame == 2 ? "splash_p1_2.png"_spr : "splash_p1_3.png"_spr,
+                    x, HIT_Y, size
+                );
+            }
+            else {
+                drawSprite(
+                    frame == 0 ? "splash_p2_0.png"_spr :
+                    frame == 1 ? "splash_p2_1.png"_spr :
+                    frame == 2 ? "splash_p2_2.png"_spr : "splash_p2_3.png"_spr,
+                    x, HIT_Y, size
+                );
+            }
+            i++;
+        }
+    }
+
     void resetLevel() {
         PlayLayer::resetLevel();
 
-        m_fields->held[0] = m_fields->held[1] = false;
         resetNotes();
     }
 
@@ -247,27 +467,19 @@ class $modify(HighwayLayer, PlayLayer) {
         if (!f->root)
             return;
 
+        if (!f->scanned)
+            scanLevel();
+
         reloadIfChanged();
         f->root->removeAllChildren();
 
         double now = m_gameState.m_levelTime;
         float scale = (TOP_Y - HIT_Y) / static_cast<float>(LOOKAHEAD);
+        float pulse = beatScale();
 
-        // Also read the buttons from the players themselves, in case the
-        // handleButton hook does not run on this device
-        onInput(m_player1->m_holdingButtons[1], 0);
-        if (m_levelSettings->m_twoPlayerMode)
-            onInput(m_player2->m_holdingButtons[1], 1);
-
-        // Receptors
-        for (int lane = 0; lane < 2; lane++) {
-            drawSprite(
-                !f->held[lane] ? "receptor_idle.png"_spr :
-                f->holding[lane] >= 0 ? "receptor_hit_note.png"_spr :
-                "receptor_hit_empty.png"_spr,
-                laneX(lane), HIT_Y
-            );
-        }
+        drawReceptor(0, pulse);
+        if (f->showSecond)
+            drawReceptor(1, pulse);
 
         if (!notesActive())
             return;
@@ -290,6 +502,7 @@ class $modify(HighwayLayer, PlayLayer) {
             if (hold ? n.end < now : (hit || now > n.start + SHIT))
                 continue;
 
+            bool second = n.lane == 1;
             float x = laneX(n.lane);
             float y = HIT_Y + static_cast<float>(n.start - now) * scale;
             if (hit)
@@ -302,20 +515,27 @@ class $modify(HighwayLayer, PlayLayer) {
                 );
 
                 if (tail > y) {
-                    if (auto body = drawSprite("hold_body.png"_spr, x, y)) {
+                    char const* bodyFile =
+                        second ? "p2_hold_body.png"_spr : "hold_body.png"_spr;
+                    if (auto body = drawSprite(bodyFile, x, y)) {
                         body->setScaleX(body->getScaleX() * 0.55f);
                         body->setScaleY((tail - y) / body->getContentSize().height);
                         body->setAnchorPoint({ 0.5f, 0.f });
                     }
-                    if (auto cap = drawSprite("hold_end.png"_spr, x, tail)) {
+                    char const* capFile =
+                        second ? "p2_hold_end.png"_spr : "hold_end.png"_spr;
+                    if (auto cap = drawSprite(capFile, x, tail)) {
                         cap->setScale(cap->getScale() * 0.55f);
                         cap->setAnchorPoint({ 0.5f, 0.f });
                     }
                 }
             }
 
-            drawSprite("note.png"_spr, x, y);
+            char const* noteFile = second ? "p2_note.png"_spr : "note.png"_spr;
+            drawSprite(noteFile, x, y);
         }
+
+        drawSplashes(dt);
 
         if (missed && !m_player1->m_isDead)
             showRating("shit.png"_spr);
